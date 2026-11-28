@@ -25,3 +25,7 @@ cd backend && pip install -r requirements.txt && uvicorn main:app --reload   # :
 cd frontend && npm install && VITE_API_URL=http://localhost:8000 npm run dev   # :5173
 ```
 Set `JWT_SECRET` in production. Without it, a random secret is generated at startup.
+
+## License
+
+MIT

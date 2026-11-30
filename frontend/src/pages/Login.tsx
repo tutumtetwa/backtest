@@ -131,7 +131,8 @@ export default function Login() {
         </div>
 
         <p className="text-center text-xs text-gray-600 mt-6">
-          Portfolio demo · accounts aren't saved · market data from Yahoo Finance
+          Portfolio demo · accounts aren't saved · market data from Yahoo Finance ·{' '}
+          <Link to="/legal" className="underline hover:text-gray-400">Privacy & terms</Link>
         </p>
       </div>
     </div>

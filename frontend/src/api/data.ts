@@ -29,10 +29,12 @@ export interface SessionDay {
   date: string
   start_bar: number
   daily_bar: OHLCVBar
+  source?: string
 }
 
 export interface ReplaySession {
   symbol: string
+  data_source?: 'real' | 'simulated' | 'mixed'
   date: string
   daily_bar: OHLCVBar
   bars: Array<{

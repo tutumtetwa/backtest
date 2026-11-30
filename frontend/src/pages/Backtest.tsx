@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts'
+import { AreaChart, Area, LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, Legend } from 'recharts'
 import { BarChart2, TrendingUp, TrendingDown, Zap } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { fetchStrategies, runBacktest, Strategy, StrategyParam } from '../api/backtest'
 import { fetchSymbols } from '../api/data'
 import { useBacktestStore, Metrics } from '../store/backtestStore'
+import { errorMessage } from '../lib/demo'
+import { signedPct, pct as plainPct, money, ratio } from '../lib/format'
 
 const STRATEGY_PARAM_DEFAULTS: Record<string, Record<string, number>> = {
   ict_order_block: { lookback: 20, impulse_bars: 3 },
@@ -19,24 +21,32 @@ const STRATEGY_PARAM_DEFAULTS: Record<string, Record<string, number>> = {
   bollinger_bands: { period: 20, std_dev: 2 },
 }
 
+const DEFINITIONS: Record<string, string> = {
+  'Total Return': 'Change in account value from the first bar to the last, after commissions.',
+  CAGR: 'Compound annual growth rate: the steady yearly return that would produce the same result.',
+  'Sharpe Ratio': 'Annualized return above a 5% risk-free rate, divided by volatility. Above 1 is good, above 2 is excellent.',
+  'Max Drawdown': 'Largest fall from a previous high in account value. Shows the worst pain you would have sat through.',
+  'Win Rate': 'Share of closed trades that made money after commissions.',
+  'Profit Factor': 'Gross profit divided by gross loss. Above 1 means winners outweighed losers; ∞ means no losing trades.',
+  'Time in Market': 'Share of trading days with an open position. The rest of the time the account sits in cash.',
+  'vs Buy & Hold': 'Strategy total return minus the return of buying on the first day and holding to the end.',
+}
+
 function MetricCard({ label, value, sub, positive }: { label: string; value: string; sub?: string; positive?: boolean }) {
   const valueColor = positive === undefined ? 'text-gray-100' : positive ? 'text-green-400' : 'text-red-400'
   return (
-    <div className="card p-4">
-      <p className="text-xs text-gray-500 uppercase tracking-wide mb-1">{label}</p>
+    <div className="card p-4" title={DEFINITIONS[label]}>
+      <p className="text-xs text-gray-500 uppercase tracking-wide mb-1 flex items-center gap-1">
+        {label}
+        {DEFINITIONS[label] && <span className="text-gray-600 cursor-help" aria-label={DEFINITIONS[label]}>ⓘ</span>}
+      </p>
       <p className={`text-xl font-bold font-mono ${valueColor}`}>{value}</p>
       {sub && <p className="text-xs text-gray-500 mt-0.5">{sub}</p>}
     </div>
   )
 }
 
-function pct(n: number) {
-  return `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`
-}
-
-function fmt(n: number, decimals = 2) {
-  return n.toFixed(decimals)
-}
+const pct = signedPct
 
 export default function Backtest() {
   const [searchParams] = useSearchParams()
@@ -79,19 +89,28 @@ export default function Backtest() {
     }
   }
 
-  async function handleRun() {
+  // First visit: run the default backtest so the page opens on a real result, not an empty panel
+  const autoRan = useRef(false)
+  useEffect(() => {
+    if (!result && !loading && !autoRan.current && !searchParams.get('strategy')) {
+      autoRan.current = true
+      handleRun(true)
+    }
+  }, []) // eslint-disable-line
+
+  async function handleRun(quiet = false) {
     setLoading(true)
     setError(null)
     try {
       const result = await runBacktest({ ...config, params: localParams })
       setResult(result)
-      if ((result as any).warning) {
-        toast((result as any).warning, { duration: 6000, icon: '⚠️' })
-      } else {
-        toast.success(`Backtest complete — ${result.trades.length} trades found`)
+      if (result.warning) {
+        toast(result.warning, { duration: 6000, icon: '⚠️' })
+      } else if (!quiet) {
+        toast.success(`Backtest complete: ${result.trades.length} trades`)
       }
     } catch (e: any) {
-      const msg = e?.response?.data?.detail ?? 'Backtest failed'
+      const msg = errorMessage(e, 'Backtest failed. Please try again.')
       setError(msg)
       toast.error(msg)
     } finally {
@@ -102,7 +121,7 @@ export default function Backtest() {
   const metrics: Metrics | null = result?.metrics ?? null
 
   return (
-    <div className="p-6 max-w-7xl mx-auto">
+    <div className="p-4 sm:p-6 max-w-7xl mx-auto">
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-white">Run a Backtest</h1>
         <p className="text-gray-400 mt-1">Configure a strategy and test it against historical market data.</p>
@@ -219,7 +238,7 @@ export default function Backtest() {
 
             <button
               className="btn-primary w-full flex items-center justify-center gap-2"
-              onClick={handleRun}
+              onClick={() => handleRun()}
               disabled={loading}
             >
               {loading ? (
@@ -270,8 +289,8 @@ export default function Backtest() {
                 />
                 <MetricCard
                   label="Sharpe Ratio"
-                  value={fmt(metrics.sharpe_ratio)}
-                  positive={metrics.sharpe_ratio >= 1}
+                  value={metrics.sharpe_ratio.toFixed(2)}
+                  positive={metrics.sharpe_ratio >= 1 ? true : metrics.sharpe_ratio < 0 ? false : undefined}
                 />
                 <MetricCard
                   label="Max Drawdown"
@@ -281,59 +300,47 @@ export default function Backtest() {
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <MetricCard label="Win Rate" value={pct(metrics.win_rate)} />
-                <MetricCard label="Profit Factor" value={fmt(metrics.profit_factor)} />
-                <MetricCard label="Total Trades" value={String(metrics.total_trades)} />
-                <MetricCard
-                  label="Final Capital"
-                  value={`$${metrics.final_capital.toLocaleString('en-US', { maximumFractionDigits: 0 })}`}
-                />
+                <MetricCard label="Win Rate" value={plainPct(metrics.win_rate)} sub={`${metrics.winning_trades} of ${metrics.total_trades} trades`} />
+                <MetricCard label="Profit Factor" value={ratio(metrics.profit_factor)} />
+                <MetricCard label="Time in Market" value={plainPct(metrics.exposure_pct)} />
+                {result.benchmark ? (
+                  <MetricCard
+                    label="vs Buy & Hold"
+                    value={pct(metrics.total_return_pct - result.benchmark.total_return_pct)}
+                    sub={`Buy & hold: ${pct(result.benchmark.total_return_pct)}`}
+                    positive={metrics.total_return_pct >= result.benchmark.total_return_pct}
+                  />
+                ) : (
+                  <MetricCard label="Final Capital" value={money(metrics.final_capital)} />
+                )}
               </div>
 
-              {/* Equity curve */}
+              {/* Equity curve vs buy & hold */}
               {result.equity_curve?.length > 0 && (
                 <div className="card p-5">
                   <h3 className="text-sm font-semibold text-white mb-4 flex items-center gap-2">
                     <TrendingUp className="w-4 h-4 text-blue-400" />
                     Equity Curve
+                    <span className="ml-auto text-xs font-normal text-gray-500">{result.symbol} · final {money(metrics.final_capital)}</span>
                   </h3>
-                  <ResponsiveContainer width="100%" height={200}>
-                    <AreaChart data={result.equity_curve}>
-                      <defs>
-                        <linearGradient id="equityGrad" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.2} />
-                          <stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#1f2937" />
-                      <XAxis
-                        dataKey="time"
-                        tick={{ fill: '#6b7280', fontSize: 11 }}
-                        tickLine={false}
-                        tickFormatter={(v) => v.slice(0, 7)}
-                        interval="preserveStartEnd"
-                      />
-                      <YAxis
-                        tick={{ fill: '#6b7280', fontSize: 11 }}
-                        tickLine={false}
-                        axisLine={false}
-                        tickFormatter={(v) => `$${(v / 1000).toFixed(0)}k`}
-                        width={48}
-                      />
+                  <ResponsiveContainer width="100%" height={240}>
+                    <LineChart
+                      data={result.equity_curve.map((p, i) => ({ time: p.time, strategy: p.value, hold: result.benchmark?.equity_curve[i]?.value }))}
+                      margin={{ top: 4, right: 8, left: 0, bottom: 0 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="#1f2937" vertical={false} />
+                      <XAxis dataKey="time" tick={{ fill: '#6b7280', fontSize: 11 }} tickLine={false} tickFormatter={(v) => v.slice(0, 7)} minTickGap={40} />
+                      <YAxis domain={['auto', 'auto']} tick={{ fill: '#6b7280', fontSize: 11 }} tickLine={false} axisLine={false}
+                        tickFormatter={(v) => `$${(v / 1000).toFixed(1)}k`} width={52} />
                       <Tooltip
                         contentStyle={{ background: '#111827', border: '1px solid #374151', borderRadius: 8 }}
                         labelStyle={{ color: '#9ca3af', fontSize: 12 }}
-                        formatter={(v: number) => [`$${v.toLocaleString()}`, 'Portfolio']}
+                        formatter={(v: number, name: string) => [money(v), name === 'strategy' ? 'Strategy' : 'Buy & hold']}
                       />
-                      <Area
-                        type="monotone"
-                        dataKey="value"
-                        stroke="#3b82f6"
-                        strokeWidth={2}
-                        fill="url(#equityGrad)"
-                        dot={false}
-                      />
-                    </AreaChart>
+                      <Legend formatter={(v) => <span className="text-xs text-gray-400">{v === 'strategy' ? 'Strategy' : 'Buy & hold'}</span>} />
+                      {result.benchmark && <Line type="monotone" dataKey="hold" stroke="#6b7280" strokeWidth={1.5} dot={false} />}
+                      <Line type="monotone" dataKey="strategy" stroke="#3b82f6" strokeWidth={2} dot={false} />
+                    </LineChart>
                   </ResponsiveContainer>
                 </div>
               )}
@@ -359,7 +366,7 @@ export default function Backtest() {
                         tick={{ fill: '#6b7280', fontSize: 11 }}
                         tickLine={false}
                         tickFormatter={(v) => v.slice(0, 7)}
-                        interval="preserveStartEnd"
+                        minTickGap={40}
                       />
                       <YAxis
                         tick={{ fill: '#6b7280', fontSize: 11 }}

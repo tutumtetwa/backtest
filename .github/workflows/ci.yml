@@ -25,6 +25,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install -r backend/requirements.txt
+      - run: pip install -r backend/requirements.txt pytest httpx
       - run: python -m compileall -q backend
       - run: cd backend && python -c "import main"
+      - run: cd backend && python -m pytest -q

@@ -11,10 +11,12 @@ import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 from pydantic import BaseModel, Field
+
+from routers.common import rate_limit
 
 router = APIRouter()
 security = HTTPBearer()
@@ -62,7 +64,8 @@ def _session(user: dict, email: str) -> dict:
 
 
 @router.post("/login")
-def login(req: Credentials):
+def login(req: Credentials, request: Request):
+    rate_limit(request, limit=10, bucket="login")   # slows password guessing
     email = req.email.strip().lower()
     user = USERS.get(email)
     if not user or not hmac.compare_digest(user["hash"], _hash(req.password, user["salt"])):
@@ -71,7 +74,8 @@ def login(req: Credentials):
 
 
 @router.post("/signup")
-def signup(req: Credentials):
+def signup(req: Credentials, request: Request):
+    rate_limit(request, limit=5, bucket="signup")   # stops one client from filling the demo's account cap
     email = req.email.strip().lower()
     if "@" not in email:
         raise HTTPException(status_code=422, detail="Enter a valid email address")

@@ -289,7 +289,9 @@ def _generate_signals_breakout(df: pd.DataFrame, params: dict) -> pd.Series:
     return signal
 
 
-# ── Trade simulation & metrics (unchanged) ────────────────────────────────────
+# ── Trade simulation & metrics ────────────────────────────────────────────────
+# Convention: a signal computed on a bar's close is filled at that same close
+# (no look-ahead beyond the bar that produced it). Long-only, all-in sizing.
 
 def _simulate_trades(df: pd.DataFrame, signal: pd.Series, initial_capital: float, commission: float):
     trades = []
@@ -300,6 +302,7 @@ def _simulate_trades(df: pd.DataFrame, signal: pd.Series, initial_capital: float
     entry_date = None
     shares = 0.0
     prev_pos = 0
+    bars_in_position = 0
 
     for i in range(len(df)):
         row = df.iloc[i]
@@ -307,140 +310,133 @@ def _simulate_trades(df: pd.DataFrame, signal: pd.Series, initial_capital: float
         date_str = str(row["time"])
         close = float(row["close"])
 
-        if prev_pos != 1 and sig == 1:
-            # Enter long from flat or negative signal
-            cost = commission
-            shares = (capital - cost) / close
+        if prev_pos != 1 and sig == 1 and capital > commission:
+            shares = (capital - commission) / close
             entry_price = close
             entry_date = date_str
             position = 1
-            capital -= (shares * close + cost)
+            capital -= shares * close + commission
 
         elif prev_pos == 1 and sig != 1 and shares > 0 and entry_price > 0:
-            # Exit long only if we actually have a position
-            proceeds = shares * close - commission
-            pnl = proceeds - (shares * entry_price)
-            pnl_pct = (close - entry_price) / entry_price * 100
-            capital += proceeds
-            trades.append({
-                "entry_date": entry_date,
-                "exit_date": date_str,
-                "entry_price": round(entry_price, 4),
-                "exit_price": round(close, 4),
-                "side": "long",
-                "pnl": round(pnl, 2),
-                "pnl_pct": round(pnl_pct, 4),
-                "return_pct": round(pnl_pct, 4),
-            })
+            trades.append(_close_trade(entry_date, date_str, entry_price, close, shares, commission))
+            capital += shares * close - commission
             shares = 0.0
             position = 0
 
         prev_pos = sig
-
+        if position == 1:
+            bars_in_position += 1
         portfolio_value = capital + shares * close if position == 1 else capital
         equity_curve.append({"time": date_str, "value": round(portfolio_value, 2)})
 
     if position == 1 and len(df) > 0 and shares > 0 and entry_price > 0:
         close = float(df.iloc[-1]["close"])
-        date_str = str(df.iloc[-1]["time"])
-        proceeds = shares * close - commission
-        pnl = proceeds - (shares * entry_price)
-        pnl_pct = (close - entry_price) / entry_price * 100
-        capital += proceeds
-        trades.append({
-            "entry_date": entry_date,
-            "exit_date": date_str,
-            "entry_price": round(entry_price, 4),
-            "exit_price": round(close, 4),
-            "side": "long",
-            "pnl": round(pnl, 2),
-            "pnl_pct": round(pnl_pct, 4),
-            "return_pct": round(pnl_pct, 4),
-        })
+        trades.append(_close_trade(entry_date, str(df.iloc[-1]["time"]), entry_price, close, shares, commission))
+        capital += shares * close - commission
+        if equity_curve:
+            equity_curve[-1]["value"] = round(capital, 2)   # last bar reflects the exit commission
 
-    return trades, equity_curve
+    return trades, equity_curve, bars_in_position
 
 
-def _compute_metrics(trades: list, equity_curve: list, initial_capital: float, df: pd.DataFrame):
+def _close_trade(entry_date, exit_date, entry_price, exit_price, shares, commission):
+    # P&L counts the commission paid on both the entry and the exit
+    pnl = shares * (exit_price - entry_price) - 2 * commission
+    cost_basis = shares * entry_price + commission
+    return {
+        "entry_date": entry_date,
+        "exit_date": exit_date,
+        "entry_price": round(entry_price, 4),
+        "exit_price": round(exit_price, 4),
+        "side": "long",
+        "pnl": round(pnl, 2),
+        "pnl_pct": round((exit_price - entry_price) / entry_price * 100, 4),
+        "return_pct": round(pnl / cost_basis * 100, 4) if cost_basis > 0 else 0.0,
+    }
+
+
+TRADING_DAYS = 252
+RISK_FREE_ANNUAL = 0.05
+
+
+def _curve_stats(values: list, initial_capital: float) -> dict:
+    """Return, CAGR, Sharpe, Sortino and drawdown for an equity curve of daily bars."""
+    equity = pd.Series(values, dtype=float)
+    final_value = float(equity.iloc[-1])
+    total_return_pct = (final_value - initial_capital) / initial_capital * 100
+    years = len(equity) / TRADING_DAYS
+    cagr = ((final_value / initial_capital) ** (1 / years) - 1) * 100 if years > 0 and final_value > 0 else 0.0
+
+    daily = equity.pct_change().dropna()
+    excess = daily - RISK_FREE_ANNUAL / TRADING_DAYS
+    std = daily.std()
+    sharpe = float(excess.mean() / std * np.sqrt(TRADING_DAYS)) if len(daily) > 1 and std > 0 else 0.0
+    # Sortino: downside deviation of excess returns over ALL periods (not the std of the negative subset)
+    downside_dev = float(np.sqrt((np.minimum(excess, 0) ** 2).mean())) if len(excess) else 0.0
+    sortino = float(excess.mean() / downside_dev * np.sqrt(TRADING_DAYS)) if downside_dev > 0 else 0.0
+
+    drawdown = (equity - equity.cummax()) / equity.cummax() * 100
+    return {"total_return_pct": total_return_pct, "cagr": cagr, "sharpe": sharpe, "sortino": sortino,
+            "max_drawdown_pct": float(drawdown.min()), "drawdown": drawdown}
+
+
+def _compute_metrics(trades: list, equity_curve: list, initial_capital: float, bars_in_position: int):
     if not equity_curve:
         return {}, []
 
     values = [e["value"] for e in equity_curve]
-    final_value = values[-1]
-    total_return_pct = (final_value - initial_capital) / initial_capital * 100
+    stats = _curve_stats(values, initial_capital)
+    drawdown = stats["drawdown"]
+    drawdown_curve = [{"time": equity_curve[i]["time"], "value": round(float(drawdown.iloc[i]), 4)}
+                      for i in range(len(drawdown))]
 
-    days = len(equity_curve)
-    years = days / 252
-    cagr = ((final_value / initial_capital) ** (1 / years) - 1) * 100 if years > 0 and final_value > 0 else 0.0
-
-    equity_series = pd.Series(values)
-    daily_returns = equity_series.pct_change().dropna()
-
-    risk_free_daily = 0.05 / 252
-    excess_returns = daily_returns - risk_free_daily
-    sharpe = (excess_returns.mean() / daily_returns.std()) * np.sqrt(252) if daily_returns.std() > 0 else 0.0
-
-    downside = daily_returns[daily_returns < risk_free_daily]
-    sortino = (excess_returns.mean() / downside.std()) * np.sqrt(252) if len(downside) > 0 and downside.std() > 0 else 0.0
-
-    running_max = equity_series.cummax()
-    drawdown = (equity_series - running_max) / running_max * 100
-    max_drawdown_pct = float(drawdown.min())
-
-    drawdown_curve = [
-        {"time": equity_curve[i]["time"], "value": round(float(drawdown.iloc[i]), 4)}
-        for i in range(len(drawdown))
-    ]
-
-    in_drawdown = False
-    dd_start = 0
-    max_dd_duration = 0
-    for i in range(len(drawdown)):
-        if drawdown.iloc[i] < 0:
-            if not in_drawdown:
-                in_drawdown = True
-                dd_start = i
-        else:
-            if in_drawdown:
-                max_dd_duration = max(max_dd_duration, i - dd_start)
-                in_drawdown = False
-    if in_drawdown:
-        max_dd_duration = max(max_dd_duration, len(drawdown) - dd_start)
+    # Longest stretch (in bars) spent below a previous equity high
+    max_dd_duration, run = 0, 0
+    for v in drawdown:
+        run = run + 1 if v < 0 else 0
+        max_dd_duration = max(max_dd_duration, run)
 
     total_trades = len(trades)
     winning = [t for t in trades if t["pnl"] > 0]
     losing = [t for t in trades if t["pnl"] <= 0]
-    num_wins = len(winning)
-    num_losses = len(losing)
-    win_rate = (num_wins / total_trades * 100) if total_trades > 0 else 0.0
-
-    gross_profit = sum(t["pnl"] for t in winning) if winning else 0
-    gross_loss = abs(sum(t["pnl"] for t in losing)) if losing else 0
-    profit_factor = (gross_profit / gross_loss) if gross_loss > 0 else 999.0
-
-    avg_win_pct = sum(t["return_pct"] for t in winning) / num_wins if num_wins > 0 else 0.0
-    avg_loss_pct = sum(t["return_pct"] for t in losing) / num_losses if num_losses > 0 else 0.0
-
-    exposure_pct = (total_trades * 5 / days * 100) if days > 0 else 0.0
+    gross_profit = sum(t["pnl"] for t in winning)
+    gross_loss = abs(sum(t["pnl"] for t in losing))
 
     return {
-        "total_return_pct": round(total_return_pct, 4),
-        "cagr": round(cagr, 4),
-        "sharpe_ratio": round(float(sharpe), 4),
-        "sortino_ratio": round(float(sortino), 4),
-        "max_drawdown_pct": round(max_drawdown_pct, 4),
+        "total_return_pct": round(stats["total_return_pct"], 4),
+        "cagr": round(stats["cagr"], 4),
+        "sharpe_ratio": round(stats["sharpe"], 4),
+        "sortino_ratio": round(stats["sortino"], 4),
+        "max_drawdown_pct": round(stats["max_drawdown_pct"], 4),
         "max_drawdown_duration_days": int(max_dd_duration),
-        "win_rate": round(win_rate, 4),
-        "profit_factor": round(float(profit_factor), 4),
-        "avg_win_pct": round(avg_win_pct, 4),
-        "avg_loss_pct": round(avg_loss_pct, 4),
+        "win_rate": round(len(winning) / total_trades * 100, 4) if total_trades else 0.0,
+        # None = no losing trades, so the ratio is undefined (shown as "∞" in the UI)
+        "profit_factor": round(gross_profit / gross_loss, 4) if gross_loss > 0 else None,
+        "avg_win_pct": round(sum(t["return_pct"] for t in winning) / len(winning), 4) if winning else 0.0,
+        "avg_loss_pct": round(sum(t["return_pct"] for t in losing) / len(losing), 4) if losing else 0.0,
         "total_trades": total_trades,
-        "winning_trades": num_wins,
-        "losing_trades": num_losses,
-        "exposure_pct": round(exposure_pct, 2),
-        "final_capital": round(final_value, 2),
+        "winning_trades": len(winning),
+        "losing_trades": len(losing),
+        "exposure_pct": round(bars_in_position / len(equity_curve) * 100, 2),
+        "final_capital": round(values[-1], 2),
         "initial_capital": round(initial_capital, 2),
     }, drawdown_curve
+
+
+def _buy_and_hold(df: pd.DataFrame, initial_capital: float, commission: float) -> dict:
+    """Benchmark: buy on the first bar, hold to the last, same capital and commission."""
+    first = float(df.iloc[0]["close"])
+    shares = max(initial_capital - commission, 0) / first
+    curve = [{"time": str(t), "value": round(shares * float(c), 2)} for t, c in zip(df["time"], df["close"])]
+    curve[-1]["value"] = round(curve[-1]["value"] - commission, 2)
+    stats = _curve_stats([p["value"] for p in curve], initial_capital)
+    return {
+        "equity_curve": curve,
+        "total_return_pct": round(stats["total_return_pct"], 4),
+        "cagr": round(stats["cagr"], 4),
+        "sharpe_ratio": round(stats["sharpe"], 4),
+        "max_drawdown_pct": round(stats["max_drawdown_pct"], 4),
+    }
 
 
 def run_backtest(df: pd.DataFrame, strategy_type: str, params: dict, initial_capital: float, commission: float) -> dict:
@@ -460,12 +456,13 @@ def run_backtest(df: pd.DataFrame, strategy_type: str, params: dict, initial_cap
         raise ValueError(f"Unknown strategy: {strategy_type}")
 
     signal = strategy_map[strategy_type](df, params)
-    trades, equity_curve = _simulate_trades(df, signal, initial_capital, commission)
-    metrics, drawdown_curve = _compute_metrics(trades, equity_curve, initial_capital, df)
+    trades, equity_curve, bars_in_position = _simulate_trades(df, signal, initial_capital, commission)
+    metrics, drawdown_curve = _compute_metrics(trades, equity_curve, initial_capital, bars_in_position)
 
     return {
         "trades": trades,
         "metrics": metrics,
         "equity_curve": equity_curve,
         "drawdown_curve": drawdown_curve,
+        "benchmark": _buy_and_hold(df, initial_capital, commission),
     }

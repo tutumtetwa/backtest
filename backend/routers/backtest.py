@@ -1,8 +1,11 @@
+from functools import lru_cache
+
 import pandas as pd
 import yfinance as yf
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
 from engine.backtest import run_backtest
+from routers.common import check_range, clean_symbol, parse_day, rate_limit, server_error
 
 router = APIRouter()
 
@@ -104,31 +107,54 @@ STRATEGIES = [
 
 
 class BacktestRequest(BaseModel):
-    symbol: str
+    symbol: str = Field(max_length=16)
     from_date: str
     to_date: str
-    strategy_type: str
-    params: dict
-    initial_capital: float = 10000.0
-    commission_per_trade: float = 1.0
+    strategy_type: str = Field(max_length=40)
+    params: dict = {}
+    initial_capital: float = Field(10000.0, gt=0, le=1_000_000_000)
+    commission_per_trade: float = Field(1.0, ge=0, le=10_000)
+
+
+STRATEGY_BY_ID = {s["id"]: s for s in STRATEGIES}
+
+
+def _clean_params(strategy_id: str, raw: dict) -> dict:
+    """Keep only the strategy's own parameters, defaulted and clamped to their allowed range."""
+    spec = STRATEGY_BY_ID.get(strategy_id)
+    if not spec:
+        raise HTTPException(status_code=422, detail=f"Unknown strategy: {strategy_id}")
+    out = {}
+    for p in spec["params"]:
+        value = raw.get(p["name"], p["default"]) if isinstance(raw, dict) else p["default"]
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=422, detail=f"{p['label']} must be a number")
+        if not p["min"] <= value <= p["max"]:
+            raise HTTPException(status_code=422, detail=f"{p['label']} must be between {p['min']} and {p['max']}")
+        out[p["name"]] = int(value) if p["type"] == "int" else value
+    return out
+
+
+@lru_cache(maxsize=256)
+def _fetch_ohlcv_cached(symbol: str, from_date: str, to_date: str) -> tuple:
+    df = yf.Ticker(symbol).history(start=from_date, end=to_date, interval="1d", auto_adjust=True)
+    return tuple(
+        (ts.strftime("%Y-%m-%d"), float(r["Open"]), float(r["High"]), float(r["Low"]), float(r["Close"]), int(r["Volume"]))
+        for ts, r in df.iterrows()
+    )
 
 
 def _fetch_ohlcv(symbol: str, from_date: str, to_date: str) -> list:
-    ticker = yf.Ticker(symbol.upper())
-    df = ticker.history(start=from_date, end=to_date, interval="1d", auto_adjust=True)
-    if df.empty:
+    try:
+        rows = _fetch_ohlcv_cached(symbol, from_date, to_date)
+    except Exception as e:
+        raise server_error("Fetching market data", e)
+    if not rows:
         raise HTTPException(status_code=404, detail=f"No data found for {symbol}")
-    results = []
-    for ts, row in df.iterrows():
-        results.append({
-            "time": ts.strftime("%Y-%m-%d"),
-            "open": round(float(row["Open"]), 4),
-            "high": round(float(row["High"]), 4),
-            "low": round(float(row["Low"]), 4),
-            "close": round(float(row["Close"]), 4),
-            "volume": int(row["Volume"]),
-        })
-    return results
+    return [{"time": t, "open": round(o, 4), "high": round(h, 4), "low": round(l, 4), "close": round(c, 4), "volume": v}
+            for t, o, h, l, c, v in rows]
 
 
 @router.get("/strategies")
@@ -137,33 +163,28 @@ def get_strategies():
 
 
 @router.post("/run")
-def run_backtest_endpoint(req: BacktestRequest):
-    if req.initial_capital <= 0:
-        raise HTTPException(status_code=400, detail="Initial capital must be positive")
-    if req.commission_per_trade < 0:
-        raise HTTPException(status_code=400, detail="Commission cannot be negative")
+def run_backtest_endpoint(req: BacktestRequest, request: Request):
+    rate_limit(request)
+    symbol = clean_symbol(req.symbol)
+    start, end = parse_day(req.from_date, "From"), parse_day(req.to_date, "To")
+    check_range(start, end)
+    params = _clean_params(req.strategy_type, req.params)
 
-    ohlcv = _fetch_ohlcv(req.symbol, req.from_date, req.to_date)
-
+    ohlcv = _fetch_ohlcv(symbol, start.isoformat(), end.isoformat())
     if len(ohlcv) < 3:
-        raise HTTPException(status_code=400, detail=f"Only {len(ohlcv)} bars found for {req.symbol} in this date range. Try a wider date range (e.g. 6–12 months for best results).")
+        raise HTTPException(status_code=400, detail=f"Only {len(ohlcv)} bars found for {symbol} in this date range. Try a wider date range (e.g. 6–12 months for best results).")
 
     df = pd.DataFrame(ohlcv)
     for col in ["close", "open", "high", "low", "volume"]:
         df[col] = df[col].astype(float)
 
     try:
-        result = run_backtest(
-            df=df,
-            strategy_type=req.strategy_type,
-            params=req.params,
-            initial_capital=req.initial_capital,
-            commission=req.commission_per_trade,
-        )
+        result = run_backtest(df=df, strategy_type=req.strategy_type, params=params,
+                              initial_capital=req.initial_capital, commission=req.commission_per_trade)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Backtest error: {str(e)}")
+        raise server_error("Backtest", e)
 
     warning = None
     if not result.get("trades"):
@@ -174,10 +195,11 @@ def run_backtest_endpoint(req: BacktestRequest):
         )
 
     return {
-        "symbol": req.symbol.upper(),
+        "symbol": symbol,
         "strategy_type": req.strategy_type,
-        "from_date": req.from_date,
-        "to_date": req.to_date,
+        "from_date": start.isoformat(),
+        "to_date": end.isoformat(),
+        "params": params,
         "warning": warning,
         **result,
     }

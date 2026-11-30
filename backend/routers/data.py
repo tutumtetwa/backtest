@@ -1,5 +1,6 @@
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 import yfinance as yf
+from routers.common import check_range, clean_symbol, parse_day, rate_limit, server_error
 
 router = APIRouter()
 
@@ -13,8 +14,10 @@ POPULAR_SYMBOLS = [
 
 
 def _fetch_yf(symbol: str, from_date: str, to_date: str) -> list:
-    ticker = yf.Ticker(symbol.upper())
-    df = ticker.history(start=from_date, end=to_date, interval="1d", auto_adjust=True)
+    try:
+        df = yf.Ticker(symbol).history(start=from_date, end=to_date, interval="1d", auto_adjust=True)
+    except Exception as e:
+        raise server_error("Fetching market data", e)
     if df.empty:
         raise HTTPException(status_code=404, detail=f"No data found for {symbol}")
     results = []
@@ -37,10 +40,16 @@ def get_symbols():
 
 @router.get("/ohlcv")
 def get_ohlcv(
-    symbol: str = Query(...),
+    request: Request,
+    symbol: str = Query(..., max_length=16),
     from_date: str = Query(..., alias="from"),
     to_date: str = Query(..., alias="to"),
 ):
+    rate_limit(request)
+    symbol = clean_symbol(symbol)
+    start, end = parse_day(from_date, "From"), parse_day(to_date, "To")
+    check_range(start, end)
+    from_date, to_date = start.isoformat(), end.isoformat()
     cache_key = f"{symbol.upper()}_{from_date}_{to_date}"
     if cache_key in _cache:
         return {"symbol": symbol.upper(), "data": _cache[cache_key]}

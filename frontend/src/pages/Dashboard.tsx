@@ -2,14 +2,7 @@ import { Link } from 'react-router-dom'
 import { TrendingUp, Play, BarChart2, Zap, ArrowRight, Activity, DollarSign, Target, Clock } from 'lucide-react'
 import { useAuthStore } from '../store/authStore'
 import { useBacktestStore } from '../store/backtestStore'
-
-const STRATEGY_NAMES: Record<string, string> = {
-  sma_crossover: 'SMA Crossover',
-  ema_crossover: 'EMA Crossover',
-  rsi_oversold: 'RSI Oversold',
-  macd: 'MACD',
-  bollinger_bands: 'Bollinger Bands',
-}
+import { STRATEGY_NAMES, greeting } from '../lib/format'
 
 export default function Dashboard() {
   const { user } = useAuthStore()
@@ -47,7 +40,7 @@ export default function Dashboard() {
     },
     {
       label: 'Strategies Available',
-      value: '5',
+      value: String(Object.keys(STRATEGY_NAMES).length),
       icon: Zap,
       color: 'text-yellow-400',
       bg: 'bg-yellow-500/10',
@@ -79,11 +72,11 @@ export default function Dashboard() {
   ]
 
   return (
-    <div className="p-6 max-w-7xl mx-auto">
+    <div className="p-4 sm:p-6 max-w-7xl mx-auto">
       {/* Header */}
       <div className="mb-8">
         <h1 className="text-2xl font-bold text-white">
-          Good morning{user?.email ? `, ${user.email.split('@')[0]}` : ''}
+          {greeting()}{user?.email ? `, ${user.email.split('@')[0]}` : ''}
         </h1>
         <p className="text-gray-400 mt-1">Here's your trading research overview.</p>
       </div>
@@ -147,8 +140,8 @@ export default function Dashboard() {
             </Link>
           </div>
         ) : (
-          <div className="card overflow-hidden">
-            <table className="w-full text-sm">
+          <div className="card overflow-x-auto">
+            <table className="w-full text-sm min-w-[560px]">
               <thead>
                 <tr className="border-b border-gray-800">
                   <th className="text-left text-gray-400 font-medium px-4 py-3">Symbol</th>

@@ -37,9 +37,9 @@ let _uid = 0
 const uid = () => ++_uid
 
 function lastWeekday() {
-  const d = new Date(); d.setDate(d.getDate() - 2)
+  const d = new Date(); d.setDate(d.getDate() - 1)   // yesterday: recent enough for real 1-minute bars
   while (d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() - 1)
-  return d.toISOString().split('T')[0]
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
 function fmtTime(ts: number) {
@@ -336,7 +336,7 @@ export default function Replay() {
   const totalPnl = realizedPnl + unrealizedPnl
 
   return (
-    <div ref={wrapperRef} className={isFullscreen ? 'fixed inset-0 z-50 bg-gray-950 overflow-auto p-4' : 'p-6 max-w-[1600px] mx-auto'}>
+    <div ref={wrapperRef} className={isFullscreen ? 'fixed inset-0 z-50 bg-gray-950 overflow-auto p-4' : 'p-4 sm:p-6 max-w-[1600px] mx-auto'}>
       {!isFullscreen && (
         <div className="mb-5">
           <h1 className="text-2xl font-bold text-white">Market Replay</h1>
@@ -374,8 +374,12 @@ export default function Replay() {
               : <Play className="w-4 h-4" />}
             Load Session
           </button>
-          <p className="text-xs text-gray-500 self-end pb-2">
-            NQ/ES trade 23h/day. Showing regular session only (intraday data requires live feed).
+          <p className="text-xs text-gray-500 self-end pb-2 max-w-md">
+            {session?.data_source === 'real' && <span className="inline-block mr-2 px-1.5 py-0.5 rounded bg-green-500/15 text-green-300 font-medium">Real 1-minute data</span>}
+            {session?.data_source === 'simulated' && <span className="inline-block mr-2 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 font-medium">Simulated intraday path</span>}
+            {session?.data_source === 'mixed' && <span className="inline-block mr-2 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 font-medium">Real + simulated days</span>}
+            Regular session only (09:30–16:00 ET). Yahoo keeps about 7 days of real 1-minute bars; older days are simulated
+            from that day's real open, high, low and close.
           </p>
         </div>
       </div>

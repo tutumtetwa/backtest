@@ -19,7 +19,7 @@ export interface Metrics {
   max_drawdown_pct: number
   max_drawdown_duration_days: number
   win_rate: number
-  profit_factor: number
+  profit_factor: number | null   // null when there were no losing trades
   avg_win_pct: number
   avg_loss_pct: number
   total_trades: number
@@ -35,6 +35,14 @@ export interface TimeSeriesPoint {
   value: number
 }
 
+export interface Benchmark {
+  equity_curve: TimeSeriesPoint[]
+  total_return_pct: number
+  cagr: number
+  sharpe_ratio: number
+  max_drawdown_pct: number
+}
+
 export interface BacktestResult {
   symbol: string
   strategy_type: string
@@ -44,6 +52,8 @@ export interface BacktestResult {
   metrics: Metrics
   equity_curve: TimeSeriesPoint[]
   drawdown_curve: TimeSeriesPoint[]
+  benchmark?: Benchmark
+  warning?: string | null
 }
 
 export interface BacktestConfig {
@@ -69,10 +79,14 @@ interface BacktestState {
   clearResult: () => void
 }
 
+const today = new Date()
+const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`   // local date, not UTC
+const threeYearsAgo = new Date(today.getFullYear() - 3, today.getMonth(), today.getDate())
+
 const defaultConfig: BacktestConfig = {
   symbol: 'AAPL',
-  from_date: '2022-01-01',
-  to_date: '2024-01-01',
+  from_date: iso(threeYearsAgo),   // default to the most recent three years
+  to_date: iso(today),
   strategy_type: 'sma_crossover',
   params: { fast_period: 10, slow_period: 30 },
   initial_capital: 10000,

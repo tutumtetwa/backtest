@@ -5,7 +5,7 @@ import yfinance as yf
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from engine.backtest import run_backtest
-from routers.common import check_range, clean_symbol, parse_day, rate_limit, server_error
+from routers.common import MAX_CACHED_WINDOWS, check_range, clean_symbol, parse_day, rate_limit, server_error
 
 router = APIRouter()
 
@@ -112,7 +112,7 @@ class BacktestRequest(BaseModel):
     to_date: str
     strategy_type: str = Field(max_length=40)
     params: dict = {}
-    initial_capital: float = Field(10000.0, gt=0, le=1_000_000_000)
+    initial_capital: float = Field(10000.0, ge=1, le=1_000_000_000)
     commission_per_trade: float = Field(1.0, ge=0, le=10_000)
 
 
@@ -129,7 +129,7 @@ def _clean_params(strategy_id: str, raw: dict) -> dict:
         value = raw.get(p["name"], p["default"]) if isinstance(raw, dict) else p["default"]
         try:
             value = float(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise HTTPException(status_code=422, detail=f"{p['label']} must be a number")
         if not p["min"] <= value <= p["max"]:
             raise HTTPException(status_code=422, detail=f"{p['label']} must be between {p['min']} and {p['max']}")
@@ -137,7 +137,7 @@ def _clean_params(strategy_id: str, raw: dict) -> dict:
     return out
 
 
-@lru_cache(maxsize=256)
+@lru_cache(maxsize=MAX_CACHED_WINDOWS)
 def _fetch_ohlcv_cached(symbol: str, from_date: str, to_date: str) -> tuple:
     df = yf.Ticker(symbol).history(start=from_date, end=to_date, interval="1d", auto_adjust=True)
     return tuple(
@@ -169,6 +169,8 @@ def run_backtest_endpoint(req: BacktestRequest, request: Request):
     start, end = parse_day(req.from_date, "From"), parse_day(req.to_date, "To")
     check_range(start, end)
     params = _clean_params(req.strategy_type, req.params)
+    if req.commission_per_trade * 2 >= req.initial_capital:   # one round trip would wipe out the account
+        raise HTTPException(status_code=422, detail="Commission is too high for this starting capital")
 
     ohlcv = _fetch_ohlcv(symbol, start.isoformat(), end.isoformat())
     if len(ohlcv) < 3:
@@ -181,8 +183,6 @@ def run_backtest_endpoint(req: BacktestRequest, request: Request):
     try:
         result = run_backtest(df=df, strategy_type=req.strategy_type, params=params,
                               initial_capital=req.initial_capital, commission=req.commission_per_trade)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise server_error("Backtest", e)
 

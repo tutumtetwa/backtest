@@ -11,9 +11,9 @@ import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 
+import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose import JWTError, jwt
 from pydantic import BaseModel, Field
 
 from routers.common import rate_limit
@@ -90,8 +90,9 @@ def signup(req: Credentials, request: Request):
 
 def current_user(credentials: HTTPAuthorizationCredentials = Depends(security)) -> dict:
     try:
-        payload = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=[JWT_ALG])
-    except JWTError:
+        payload = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=[JWT_ALG],
+                             options={"require": ["exp", "sub"]})
+    except jwt.PyJWTError:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
     return {"id": payload["sub"], "email": payload["email"]}
 

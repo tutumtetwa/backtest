@@ -3,9 +3,12 @@ import { Link, useNavigate } from 'react-router-dom'
 import { TrendingUp, Mail, Lock, Eye, EyeOff } from 'lucide-react'
 import toast from 'react-hot-toast'
 import apiClient from '../api/client'
+import { useAuthStore } from '../store/authStore'
+import { errorMessage } from '../lib/demo'
 
 export default function Signup() {
   const navigate = useNavigate()
+  const { login } = useAuthStore()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -28,12 +31,12 @@ export default function Signup() {
     }
     setLoading(true)
     try {
-      await apiClient.post('/auth/signup', { email, password })
-      toast.success('Account created! Please check your email to confirm.')
-      navigate('/login')
+      const { data } = await apiClient.post('/auth/signup', { email, password })
+      login(data.user, data.access_token)
+      toast.success('Account created!')
+      navigate('/')
     } catch (err: any) {
-      const msg = err.response?.data?.detail || 'Signup failed. Please try again.'
-      toast.error(msg)
+      toast.error(errorMessage(err, 'Signup failed. Please try again.'))
     } finally {
       setLoading(false)
     }

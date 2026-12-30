@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, Query, Request
 import yfinance as yf
-from routers.common import check_range, clean_symbol, parse_day, rate_limit, server_error
+from routers.common import MAX_CACHED_WINDOWS, check_range, clean_symbol, parse_day, rate_limit, server_error
 
 router = APIRouter()
 
@@ -54,7 +54,7 @@ def get_ohlcv(
     if cache_key in _cache:
         return {"symbol": symbol.upper(), "data": _cache[cache_key]}
     results = _fetch_yf(symbol, from_date, to_date)
-    if len(_cache) >= 256:  # bound memory on long-lived instances
+    if len(_cache) >= MAX_CACHED_WINDOWS:  # bound memory on long-lived instances
         _cache.pop(next(iter(_cache)))
     _cache[cache_key] = results
     return {"symbol": symbol.upper(), "data": results}

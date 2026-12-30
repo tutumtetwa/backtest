@@ -8,6 +8,7 @@ import {
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { fetchSymbols, fetchReplaySession, ReplaySession, SessionDay } from '../api/data'
+import { errorMessage } from '../lib/demo'
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 const DEFAULT_SYMBOLS = ['NQ=F', 'ES=F', 'GC=F', 'AAPL', 'MSFT', 'GOOGL', 'TSLA', 'SPY', 'QQQ', 'NVDA']
@@ -266,7 +267,7 @@ export default function Replay() {
       const dayCount = data.sessions?.length ?? 1
       toast.success(`Loaded ${symbol} — ${dayCount} day${dayCount > 1 ? 's' : ''} ending ${data.date}`)
     } catch (e: any) {
-      toast.error(e?.response?.data?.detail ?? 'Failed to load session')
+      toast.error(errorMessage(e, 'Failed to load session'))
     } finally { setLoadingSession(false) }
   }
 

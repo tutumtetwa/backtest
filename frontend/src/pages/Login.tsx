@@ -4,6 +4,7 @@ import { TrendingUp, Mail, Lock, Eye, EyeOff } from 'lucide-react'
 import toast from 'react-hot-toast'
 import apiClient from '../api/client'
 import { useAuthStore } from '../store/authStore'
+import { errorMessage } from '../lib/demo'
 
 export default function Login() {
   const navigate = useNavigate()
@@ -22,8 +23,7 @@ export default function Login() {
       toast.success('Welcome back!')
       navigate('/')
     } catch (err: any) {
-      const msg = err.response?.data?.detail || 'Login failed. Check your credentials.'
-      toast.error(msg)
+      toast.error(errorMessage(err, 'Login failed. Check your credentials.'))
     } finally {
       setLoading(false)
     }

@@ -11,6 +11,7 @@ log = logging.getLogger("alphatest")
 
 SYMBOL_RE = re.compile(r"^[A-Z0-9][A-Z0-9.\-=^]{0,14}$")
 MAX_YEARS = 25
+MAX_CACHED_WINDOWS = 32   # a 25-year window takes megabytes, so cap how many each cache keeps
 
 
 def clean_symbol(symbol: str) -> str:
@@ -22,7 +23,10 @@ def clean_symbol(symbol: str) -> str:
 
 def parse_day(value: str, field: str) -> date:
     try:
-        return date.fromisoformat(value)
+        day = date.fromisoformat(value)
+        if not 1900 <= day.year <= 2100:   # date arithmetic overflows at the ends of the calendar
+            raise ValueError(value)
+        return day
     except (TypeError, ValueError):
         raise HTTPException(status_code=422, detail=f"{field} must be a date like 2024-01-31")
 

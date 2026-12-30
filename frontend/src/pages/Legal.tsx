@@ -12,8 +12,9 @@ export default function Legal() {
         <h2 id="privacy" className="mt-8 text-lg font-semibold text-white">Privacy</h2>
         <ul className="mt-3 space-y-2 list-disc pl-5 text-sm leading-relaxed">
           <li>AlphaTest is a portfolio demo. If you create an account, your email and a salted hash of your password are kept <b>in server memory only</b>. They are never written to a database and disappear whenever the server restarts.</li>
-          <li>Your sign-in token and recent results are stored in your own browser (local storage) so you stay signed in. Signing out removes the token.</li>
+          <li>Your sign-in token and email are stored in your own browser (local storage) so you stay signed in. Signing out removes the token.</li>
           <li>There are no ads, no tracking cookies and no third-party analytics. Your data is never sold or shared.</li>
+          <li>The page loads its fonts from Google Fonts, which sees your IP address like any website request.</li>
           <li>Backtests request public price data from Yahoo Finance; the ticker and dates you choose are sent to it.</li>
         </ul>
 
